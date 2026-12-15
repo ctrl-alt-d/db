@@ -16,13 +16,15 @@ Escriure amb T-SQL una **transacció completa**: validacions, canvis en diverses
 
 ## Context
 
-Un banc permet fer transferències entre comptes. Cada cop que es fa una transferència:
+Un banc permet fer transferències entre comptes. Cada compte és d'**un client**, i un client pot tenir **més d'un compte**. Només es poden transferir diners des d'un compte propi, però el compte de destí pot ser de qualsevol client.
+
+Cada cop que es fa una transferència:
 
 - Es **resta** l'import del saldo del compte d'origen.
 - Es **suma** l'import al saldo del compte de destí.
 - S'anota un **moviment** a cada compte. El moviment guarda també el **saldo resultant**, és a dir, el saldo que ha quedat al compte just després de l'operació (com a l'extracte del banc).
 
-A més, per seguretat, cada client té un **límit diari**: la suma de tots els diners que ordena transferir en un dia, **des de qualsevol compte**, no pot superar aquest límit.
+A més, per seguretat, cada client té un **límit diari**: la suma de tots els diners que transfereix en un dia, **des de qualsevol dels seus comptes**, no pot superar aquest límit.
 
 ## Taules
 
@@ -48,6 +50,7 @@ CREATE TABLE clients (
 
 CREATE TABLE comptes (
     id INT NOT NULL PRIMARY KEY,
+    id_client INT NOT NULL REFERENCES clients(id), -- el propietari del compte
     descripcio VARCHAR(100) NOT NULL,
     saldo DECIMAL(10, 2) NOT NULL
 );
@@ -56,7 +59,6 @@ CREATE TABLE moviments (
     id INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
     moment DATETIME NOT NULL DEFAULT GETDATE(),
     id_compte INT NOT NULL REFERENCES comptes(id),
-    id_client INT NOT NULL REFERENCES clients(id), -- qui ordena l'operació
     import DECIMAL(10, 2) NOT NULL,                -- negatiu: surten diners; positiu: n'entren
     saldo_resultant DECIMAL(10, 2) NOT NULL
 );
@@ -65,20 +67,20 @@ INSERT INTO clients (id, nom, limit_diari) VALUES
 (1, 'Anna', 1000),
 (2, 'Biel', 500);
 
-INSERT INTO comptes (id, descripcio, saldo) VALUES
-(1, 'Compte corrent', 2000),
-(2, 'Compte d''estalvi', 1500),
-(3, 'Compte del lloguer', 300),
-(4, 'Compte de la llum', 0);
+INSERT INTO comptes (id, id_client, descripcio, saldo) VALUES
+(1, 1, 'Compte corrent', 2000),
+(2, 1, 'Compte d''estalvi', 1500),
+(3, 2, 'Compte del lloguer', 300),
+(4, 2, 'Compte de la llum', 0);
 
 -- Ingressos inicials, fets fa una setmana
-INSERT INTO moviments (moment, id_compte, id_client, import, saldo_resultant) VALUES
-(DATEADD(DAY, -7, GETDATE()), 1, 1, 2000, 2000),
-(DATEADD(DAY, -7, GETDATE()), 2, 1, 1500, 1500),
-(DATEADD(DAY, -7, GETDATE()), 3, 2, 300, 300);
+INSERT INTO moviments (moment, id_compte, import, saldo_resultant) VALUES
+(DATEADD(DAY, -7, GETDATE()), 1, 2000, 2000),
+(DATEADD(DAY, -7, GETDATE()), 2, 1500, 1500),
+(DATEADD(DAY, -7, GETDATE()), 3, 300, 300);
 ```
 
-Per simplificar, no comprovarem si el client està autoritzat a operar amb el compte d'origen.
+Els comptes 1 i 2 són de l'Anna; els comptes 3 i 4, d'en Biel. Fixa't que `moviments` no guarda el client: el podem saber a partir del compte.
 
 ## Consulta de comprovació
 
@@ -126,17 +128,19 @@ Escriu les validacions. Si alguna no es compleix, llança un error amb `RAISERRO
 1. L'import és més gran que 0.
 2. El compte d'origen i el de destí són diferents.
 3. El client existeix.
-4. El compte d'origen existeix.
+4. El compte d'origen és del client. Si el compte no existeix, tampoc no és seu: ha de saltar el mateix error.
 5. El compte de destí existeix.
 6. El compte d'origen té prou saldo.
-7. El client no supera el límit diari: el que ja ha transferit avui, més l'import actual, no supera `limit_diari`.
+7. El client no supera el límit diari: el que ja ha transferit avui des de tots els seus comptes, més l'import actual, no supera `limit_diari`.
 
 > **Per què cal el `TRY`?** Dins d'un bloc `TRY`, un `RAISERROR` de severitat 16 fa saltar l'execució al `CATCH`. Fora del `TRY`, mostraria el missatge però **continuaria executant** les instruccions següents!
 
 <details>
 <summary>Pistes</summary>
 
-- Si fas `SELECT @saldo = saldo FROM comptes WHERE id = @origen` i el compte no existeix, la variable es queda a `NULL`.
+- Si fas `SELECT @propietari = id_client FROM comptes WHERE id = @origen` i el compte no existeix, la variable es queda a `NULL`.
+- Compte amb els `NULL`: si `@propietari` és `NULL`, la condició `@propietari <> @id_client` **no** és certa. Cal comprovar també `@propietari IS NULL`.
+- Per saber de quin client és un moviment, cal fer un `JOIN` entre `moviments` i `comptes`.
 - Els moviments d'avui són els que compleixen `moment >= CAST(GETDATE() AS DATE)`.
 - Els diners que surten tenen l'import negatiu.
 - Si avui no hi ha cap moviment, `SUM` retorna `NULL`. Fes servir `COALESCE`.
@@ -161,7 +165,8 @@ Prova també que cada validació atura la transferència:
 | 1 | 1 | 3 | -50 | Error: import incorrecte |
 | 1 | 1 | 1 | 50 | Error: comptes iguals |
 | 9 | 1 | 3 | 50 | Error: el client no existeix |
-| 1 | 9 | 3 | 50 | Error: el compte d'origen no existeix |
+| 1 | 9 | 3 | 50 | Error: el compte d'origen no és del client (no existeix) |
+| 1 | 3 | 1 | 50 | Error: el compte d'origen no és del client (és d'en Biel) |
 | 1 | 1 | 9 | 50 | Error: el compte de destí no existeix |
 | 2 | 3 | 1 | 450 | Error: saldo insuficient |
 | 1 | 1 | 3 | 1001 | Error: límit diari superat |
@@ -239,11 +244,14 @@ BEGIN TRY
     IF @limit_diari IS NULL
         RAISERROR('El client no existeix', 16, 1);
 
+    DECLARE @propietari INT;
     DECLARE @saldo_origen DECIMAL(10, 2);
-    SELECT @saldo_origen = saldo FROM comptes WHERE id = @origen;
+    SELECT @propietari = id_client, @saldo_origen = saldo
+    FROM comptes
+    WHERE id = @origen;
 
-    IF @saldo_origen IS NULL
-        RAISERROR('El compte d''origen no existeix', 16, 1);
+    IF @propietari IS NULL OR @propietari <> @id_client
+        RAISERROR('El compte d''origen no és del client', 16, 1);
 
     IF NOT EXISTS (SELECT 1 FROM comptes WHERE id = @desti)
         RAISERROR('El compte de destí no existeix', 16, 1);
@@ -252,11 +260,12 @@ BEGIN TRY
         RAISERROR('El saldo és insuficient', 16, 1);
 
     DECLARE @transferit_avui DECIMAL(10, 2);
-    SELECT @transferit_avui = COALESCE(SUM(-import), 0)
-    FROM moviments
-    WHERE id_client = @id_client
-      AND import < 0
-      AND moment >= CAST(GETDATE() AS DATE);
+    SELECT @transferit_avui = COALESCE(SUM(-m.import), 0)
+    FROM moviments m
+    INNER JOIN comptes c ON c.id = m.id_compte
+    WHERE c.id_client = @id_client
+      AND m.import < 0
+      AND m.moment >= CAST(GETDATE() AS DATE);
 
     IF @transferit_avui + @import > @limit_diari
         RAISERROR('Se supera el límit diari del client', 16, 1);
@@ -265,15 +274,15 @@ BEGIN TRY
 
     UPDATE comptes SET saldo = saldo - @import WHERE id = @origen;
 
-    INSERT INTO moviments (id_compte, id_client, import, saldo_resultant)
-    SELECT id, @id_client, -@import, saldo
+    INSERT INTO moviments (id_compte, import, saldo_resultant)
+    SELECT id, -@import, saldo
     FROM comptes
     WHERE id = @origen;
 
     UPDATE comptes SET saldo = saldo + @import WHERE id = @desti;
 
-    INSERT INTO moviments (id_compte, id_client, import, saldo_resultant)
-    SELECT id, @id_client, @import, saldo
+    INSERT INTO moviments (id_compte, import, saldo_resultant)
+    SELECT id, @import, saldo
     FROM comptes
     WHERE id = @desti;
 
@@ -324,5 +333,5 @@ Per què apareix un *deadlock*? Les dues transaccions han llegit la taula `movim
 
 ## Ampliació (sense solució)
 
-1. Afegeix una taula `autoritzats` que indiqui quins clients poden operar amb cada compte. Afegeix la validació corresponent a la transacció.
-2. El banc cobra una comissió de 0,50 € per transferència, que s'ingressa en un compte del mateix banc. La comissió no compta per al límit diari. Modifica la transacció. Quants moviments s'han d'anotar ara?
+1. Afegeix una taula `autoritzats` que indiqui quins clients, a més del propietari, poden operar amb cada compte. Modifica la validació corresponent. Ara el propietari del compte ja no és sempre qui ordena la transferència: què cal anotar a `moviments` per poder continuar calculant el límit diari de cada client?
+2. El banc cobra una comissió de 0,50 € per transferència, que s'ingressa en un compte del mateix banc (com que tots els comptes són d'un client, el banc també ho haurà de ser). La comissió no compta per al límit diari. Modifica la transacció. Quants moviments s'han d'anotar ara?
