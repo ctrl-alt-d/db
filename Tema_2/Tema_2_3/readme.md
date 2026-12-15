@@ -50,3 +50,8 @@ En aquest tema aprendràs:
    - Exercicis guiats amb MS SQL Server
    - Casos pràctics de transaccions
    - Simulació de problemes de concurrència
+
+7. **Exercicis: escriure una transacció completa**
+   - [Exercici 1: Transferència bancària](./exercici-transferencia.md)
+   - [Exercici 2: Resum de vendes](./exercici-resum-vendes.md)
+   - Són el pas previ als procediments emmagatzemats del [tema 2.4](../Tema_2_4/readme.md)

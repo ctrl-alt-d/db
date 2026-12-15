@@ -111,29 +111,15 @@ INSERT INTO productes VALUES
     (2, 'Ratolí', 50, 25.00);
 ```
 
-**Transacció 1 (Finestra 1) - Restock (Actualització de quantitat):**
+**Transacció 1 (Finestra 1) - Consulta (Lectura dues vegades):**
 ```sql
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 BEGIN TRANSACTION;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
-
-    UPDATE productes 
-    SET quantitat = quantitat + 100 
-    WHERE id_producte = 1;
-    
-    WAITFOR DELAY '00:00:05'; -- Delay per deixar que T2 executi
-    
-COMMIT;
-```
-
-**Transacció 2 (Finestra 2) - Consulta (Lectura dues vegades):**
-```sql
-BEGIN TRANSACTION;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
     SELECT quantitat FROM productes WHERE id_producte = 1;
     -- Primera lectura: 5 unitats
     
-    WAITFOR DELAY '00:00:03'; -- Esperar al mig
+    WAITFOR DELAY '00:00:10'; -- Temps perquè la T2 modifiqui i confirmi
     
     SELECT quantitat FROM productes WHERE id_producte = 1;
     -- 🟡 PROBLEMA: Segona lectura: 105 unitats (Lectura no repetible!)
@@ -141,13 +127,25 @@ BEGIN TRANSACTION;
 COMMIT;
 ```
 
-**Què observes:** La mateixa consulta dins de la mateixa transacció retorna valors diferents. Entre les dues lectures, la T1 ha modificat i confirmat les dades.
+**Transacció 2 (Finestra 2) - Restock (mentre la transacció 1 està en marxa):**
+```sql
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+BEGIN TRANSACTION;
+
+    UPDATE productes 
+    SET quantitat = quantitat + 100 
+    WHERE id_producte = 1;
+    
+COMMIT;
+```
+
+**Què observes:** La mateixa consulta dins de la mateixa transacció retorna valors diferents. Entre les dues lectures, la T2 ha modificat i confirmat les dades.
 
 ---
 
 ### 3. REPEATABLE READ
 
-**Descripció:** Evita dirty reads i non-repeatable reads. Es creen snapshots de les dades llegides. Però pot comportar phantom reads.
+**Descripció:** Evita dirty reads i non-repeatable reads. Manté bloquejos compartits (shared locks) sobre les files llegides fins al final de la transacció, però pot comportar phantom reads.
 
 **Cas d'ús:** Transaccions que necessiten consistència en lectures múltiples dins de la mateixa transacció.
 
@@ -162,9 +160,9 @@ CREATE TABLE reserves_vol (
     data_reserva DATETIME
 );
 
-INSERT INTO reserves_vol VALUES 
-    (1, 'AA100', 'Joan Garcia', '2026-01-08'),
-    (2, 'AA100', 'Maria Lopez', '2026-01-08');
+INSERT INTO reserves_vol (numero_vol, passatger, data_reserva) VALUES 
+    ('AA100', 'Joan Garcia', '2026-01-08'),
+    ('AA100', 'Maria Lopez', '2026-01-08');
 ```
 
 **Transacció 1 (Finestra 1) - Informe de reserves (lectura de comptatge):**
